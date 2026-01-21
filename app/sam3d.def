@@ -1,0 +1,84 @@
+Bootstrap: docker
+From: nvidia/cuda:12.1.1-cudnn8-devel-ubuntu22.04
+
+%environment
+    export PYTHONUNBUFFERED=1
+    #export CUDA_HOME=/usr/local/cuda
+    #export TORCH_CUDA_ARCH_LIST="8.0+PTX"
+    #export PIP_EXTRA_INDEX_URL="https://pypi.ngc.nvidia.com https://download.pytorch.org/whl/cu121"
+    #export PIP_FIND_LINKS="https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu121.html"
+
+%post
+    # Set build-time environment
+    export CUDA_HOME=/usr/local/cuda
+    export TORCH_CUDA_ARCH_LIST="8.0+PTX"
+    export DEBIAN_FRONTEND=noninteractive
+
+    # Install system dependencies
+    apt-get update && apt-get install -y \
+        git \
+        git-lfs \
+        python3.10 \
+        python3.10-dev \
+        python3-pip \
+        python-is-python3 \
+        build-essential \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        wget \
+        && rm -rf /var/lib/apt/lists/*
+
+    # Upgrade pip
+    python3 -m pip install --upgrade pip setuptools wheel
+
+    # Install PyTorch 2.5.1 for CUDA 12.1
+    pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 \
+        --index-url https://download.pytorch.org/whl/cu121
+
+    # Clone SAM-3D-Objects repository
+    cd /opt
+    git clone https://github.com/facebookresearch/sam-3d-objects.git
+    cd sam-3d-objects
+
+    # Remove problematic requirements
+    sed -i '/bpy=/d' requirements.txt # bpy: requires full Blender installation
+    sed -i '/nvidia-pyindex/d' requirements.txt # nvidia-pyindex: redundant since we set PIP_EXTRA_INDEX_URL manually
+    sed -i '/flash-attn==/d' requirements.p3d.txt # flash-attn: will be installed from wheel
+    sed -i '/gsplat/d' requirements.inference.txt # gsplat: needs torch during build, will be installed with --no-build-isolation
+
+    # Install some deps first with --no-build-isolation so they can see torch
+    pip install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast.git
+    pip install --no-build-isolation git+https://github.com/nerfstudio-project/gsplat.git@2323de5905d5e90e035f792fe65bad0fedd413e7
+    pip install --no-build-isolation git+https://github.com/graphdeco-inria/diff-gaussian-rasterization.git
+    pip install https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.5cxx11abiFALSE-cp310-cp310-linux_x86_64.whl
+
+
+    # Set up pip indexes as per setup.md
+    export PIP_EXTRA_INDEX_URL="https://pypi.ngc.nvidia.com https://download.pytorch.org/whl/cu121"
+
+    # Install core dependencies (setup.md step 1)
+    # This includes basic dependencies from pyproject.toml [dev]
+    pip install -e '.[dev]'
+
+    # Install PyTorch3D dependencies (setup.md step 2)
+    # The 2-step approach fixes pytorch3d dependency issues
+    pip install hatchling hatch-requirements-txt editables packaging pathspec pluggy trove-classifiers
+    pip install --no-build-isolation -e '.[p3d]'
+
+    # Install inference dependencies (setup.md step 3)
+    export PIP_FIND_LINKS="https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.5.1_cu121.html"
+    pip install -e '.[inference]'
+
+    # Apply hydra patch (setup.md step 4)
+    cd /opt/sam-3d-objects
+    ./patching/hydra
+
+    # Verify installation
+    python3 -c "import torch; print(f'PyTorch: {torch.__version__}'); print(f'CUDA available: {torch.cuda.is_available()}')"
+    python3 -c "import pytorch3d; print('PyTorch3D: OK')"
+    python3 -c "import kaolin; print('Kaolin: OK')"
+    python3 -c "import gsplat; print('gsplat: OK')"
+
+%runscript
+    exec "$@"
